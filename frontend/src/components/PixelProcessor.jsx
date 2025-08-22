@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
-import { Play, Download, Eye, Loader2 } from 'lucide-react';
+import React, { useState, useRef } from 'react';
+import { Play, Download, Eye, Loader2, AlertCircle } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { Button } from './ui/button';
 import { Progress } from './ui/progress';
 import { Badge } from './ui/badge';
 import { Textarea } from './ui/textarea';
+import { Alert, AlertDescription } from './ui/alert';
+import { useToast } from '../hooks/use-toast';
+import { pixelApi } from '../services/pixelApi';
 
 const PixelProcessor = ({ 
   imageFile, 
@@ -17,79 +20,40 @@ const PixelProcessor = ({
   const [progress, setProgress] = useState(0);
   const [processedData, setProcessedData] = useState(null);
   const [showPreview, setShowPreview] = useState(false);
+  const [currentJob, setCurrentJob] = useState(null);
+  const [error, setError] = useState(null);
+  const { toast } = useToast();
+  const pollIntervalRef = useRef(null);
 
-  // Mock pixel data generator
-  const generateMockPixelData = (width, height) => {
-    const pixels = [];
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const r = Math.floor(Math.random() * 256);
-        const g = Math.floor(Math.random() * 256);
-        const b = Math.floor(Math.random() * 256);
-        const hex = `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+  const pollStatus = async (processId) => {
+    try {
+      const status = await pixelApi.getProcessStatus(processId);
+      setProgress(status.progress);
+      
+      if (status.completed) {
+        clearInterval(pollIntervalRef.current);
         
-        let pixelData = {};
-        if (colorFormat === 'rgb') {
-          pixelData = { x, y, r, g, b };
-        } else if (colorFormat === 'hex') {
-          pixelData = { x, y, hex };
-        } else {
-          pixelData = { x, y, r, g, b, hex };
+        if (status.status === 'completed') {
+          setIsProcessing(false);
+          toast({
+            title: "Processing Complete",
+            description: "Your pixel data is ready for download!",
+          });
+        } else if (status.status === 'error') {
+          setIsProcessing(false);
+          setError(status.message);
+          toast({
+            title: "Processing Failed",
+            description: status.message,
+            variant: "destructive",
+          });
         }
-        
-        pixels.push(pixelData);
       }
-    }
-    return pixels;
-  };
-
-  const formatOutput = (pixels) => {
-    switch (outputFormat) {
-      case 'csv':
-        let csvHeader;
-        if (colorFormat === 'rgb') {
-          csvHeader = 'x,y,red,green,blue\n';
-        } else if (colorFormat === 'hex') {
-          csvHeader = 'x,y,hex\n';
-        } else {
-          csvHeader = 'x,y,red,green,blue,hex\n';
-        }
-        
-        const csvRows = pixels.map(pixel => {
-          if (colorFormat === 'rgb') {
-            return `${pixel.x},${pixel.y},${pixel.r},${pixel.g},${pixel.b}`;
-          } else if (colorFormat === 'hex') {
-            return `${pixel.x},${pixel.y},${pixel.hex}`;
-          } else {
-            return `${pixel.x},${pixel.y},${pixel.r},${pixel.g},${pixel.b},${pixel.hex}`;
-          }
-        }).join('\n');
-        
-        return csvHeader + csvRows;
-        
-      case 'json':
-        return JSON.stringify({ 
-          metadata: {
-            format: colorFormat,
-            pixelCount: pixels.length,
-            generated: new Date().toISOString()
-          },
-          pixels 
-        }, null, 2);
-        
-      case 'txt':
-        return pixels.map(pixel => {
-          if (colorFormat === 'rgb') {
-            return `(${pixel.x}, ${pixel.y}) RGB(${pixel.r}, ${pixel.g}, ${pixel.b})`;
-          } else if (colorFormat === 'hex') {
-            return `(${pixel.x}, ${pixel.y}) ${pixel.hex}`;
-          } else {
-            return `(${pixel.x}, ${pixel.y}) RGB(${pixel.r}, ${pixel.g}, ${pixel.b}) ${pixel.hex}`;
-          }
-        }).join('\n');
-        
-      default:
-        return '';
+    } catch (err) {
+      console.error('Error polling status:', err);
+      clearInterval(pollIntervalRef.current);
+      setIsProcessing(false);
+      setError('Failed to check processing status');
     }
   };
 
@@ -98,56 +62,98 @@ const PixelProcessor = ({
 
     setIsProcessing(true);
     setProgress(0);
+    setError(null);
 
     try {
-      // Simulate processing with progress updates
-      const steps = 10;
-      for (let i = 0; i <= steps; i++) {
-        await new Promise(resolve => setTimeout(resolve, (estimatedTime * 1000) / steps));
-        setProgress((i / steps) * 100);
-      }
+      // Upload and start processing
+      const response = await pixelApi.uploadImage(imageFile, {
+        outputFormat,
+        colorFormat,
+        processingSize
+      });
 
-      // Generate mock data based on processing size
-      let width = 100, height = 100;
-      if (processingSize === 'small') {
-        width = height = 25;
-      } else if (processingSize === 'medium') {
-        width = height = 50;
-      } else if (processingSize === 'large') {
-        width = height = 100;
-      } else {
-        width = height = 150; // Original size mock
-      }
-
-      const pixels = generateMockPixelData(width, height);
-      const formattedData = formatOutput(pixels);
+      setCurrentJob(response);
       
-      setProcessedData(formattedData);
-      setIsProcessing(false);
+      toast({
+        title: "Processing Started",
+        description: `Estimated time: ${response.estimated_time} seconds`,
+      });
+
+      // Start polling for status updates
+      pollIntervalRef.current = setInterval(() => {
+        pollStatus(response.process_id);
+      }, 1000);
+
     } catch (error) {
       console.error('Processing error:', error);
       setIsProcessing(false);
+      setError(error.message);
+      toast({
+        title: "Processing Failed",
+        description: error.message,
+        variant: "destructive",
+      });
     }
   };
 
-  const downloadData = () => {
-    if (!processedData) return;
+  const downloadData = async () => {
+    if (!currentJob) return;
 
-    const fileExtension = outputFormat;
-    const fileName = `pixel_data_${Date.now()}.${fileExtension}`;
-    
-    const blob = new Blob([processedData], { 
-      type: outputFormat === 'json' ? 'application/json' : 'text/plain' 
-    });
-    
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    try {
+      const response = await pixelApi.downloadResult(currentJob.process_id);
+      
+      // Create download link
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      
+      // Get filename from response headers or generate one
+      const contentDisposition = response.headers['content-disposition'];
+      let filename = `pixel_data_${Date.now()}.${outputFormat}`;
+      if (contentDisposition) {
+        const filenameMatch = contentDisposition.match(/filename="?([^"]+)"?/);
+        if (filenameMatch) {
+          filename = filenameMatch[1];
+        }
+      }
+      
+      link.setAttribute('download', filename);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(url);
+
+      toast({
+        title: "Download Complete",
+        description: `Downloaded ${filename}`,
+      });
+
+    } catch (error) {
+      console.error('Download error:', error);
+      toast({
+        title: "Download Failed",
+        description: error.message,
+        variant: "destructive",
+      });
+    }
+  };
+
+  const previewData = async () => {
+    if (!currentJob || processedData) return;
+
+    try {
+      const response = await pixelApi.downloadResult(currentJob.process_id);
+      const dataText = await response.data.text();
+      setProcessedData(dataText);
+      setShowPreview(true);
+    } catch (error) {
+      console.error('Preview error:', error);
+      toast({
+        title: "Preview Failed",
+        description: "Could not load data preview",
+        variant: "destructive",
+      });
+    }
   };
 
   const getPreviewData = () => {
@@ -156,6 +162,18 @@ const PixelProcessor = ({
     const preview = lines.slice(0, 10).join('\n');
     const remaining = lines.length - 10;
     return remaining > 0 ? `${preview}\n... and ${remaining} more lines` : preview;
+  };
+
+  const resetProcessor = () => {
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+    }
+    setCurrentJob(null);
+    setProcessedData(null);
+    setProgress(0);
+    setIsProcessing(false);
+    setError(null);
+    setShowPreview(false);
   };
 
   return (
@@ -167,24 +185,24 @@ const PixelProcessor = ({
         </CardTitle>
       </CardHeader>
       <CardContent className="px-0 space-y-6">
-        {!processedData && (
+        {error && (
+          <Alert variant="destructive">
+            <AlertCircle className="h-4 w-4" />
+            <AlertDescription>
+              {error}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {!currentJob && !isProcessing && (
           <Button
             onClick={processImage}
-            disabled={!imageFile || isProcessing}
+            disabled={!imageFile}
             className="w-full"
             size="lg"
           >
-            {isProcessing ? (
-              <>
-                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                Processing...
-              </>
-            ) : (
-              <>
-                <Play className="w-4 h-4 mr-2" />
-                Extract Pixel Data
-              </>
-            )}
+            <Play className="w-4 h-4 mr-2" />
+            Extract Pixel Data
           </Button>
         )}
 
@@ -192,20 +210,25 @@ const PixelProcessor = ({
           <div className="space-y-3">
             <div className="flex items-center justify-between text-sm">
               <span>Processing pixels...</span>
-              <Badge variant="outline">{Math.round(progress)}%</Badge>
+              <Badge variant="outline">{progress}%</Badge>
             </div>
             <Progress value={progress} className="w-full" />
+            {currentJob && (
+              <p className="text-sm text-muted-foreground text-center">
+                Estimated time: ~{currentJob.estimated_time} seconds
+              </p>
+            )}
           </div>
         )}
 
-        {processedData && (
+        {currentJob && !isProcessing && progress >= 100 && (
           <div className="space-y-4">
             <div className="flex items-center gap-2">
               <Badge variant="default" className="bg-green-100 text-green-700">
                 Processing Complete
               </Badge>
               <Badge variant="outline">
-                {processedData.split('\n').length} data points
+                {currentJob.image_info.width} × {currentJob.image_info.height} pixels
               </Badge>
             </div>
 
@@ -216,14 +239,20 @@ const PixelProcessor = ({
               </Button>
               <Button
                 variant="outline"
-                onClick={() => setShowPreview(!showPreview)}
+                onClick={() => {
+                  if (!processedData) {
+                    previewData();
+                  } else {
+                    setShowPreview(!showPreview);
+                  }
+                }}
               >
                 <Eye className="w-4 h-4 mr-2" />
                 {showPreview ? 'Hide' : 'Preview'}
               </Button>
             </div>
 
-            {showPreview && (
+            {showPreview && processedData && (
               <div className="space-y-2">
                 <label className="text-sm font-medium">Data Preview:</label>
                 <Textarea
@@ -236,10 +265,7 @@ const PixelProcessor = ({
 
             <Button
               variant="outline"
-              onClick={() => {
-                setProcessedData(null);
-                setProgress(0);
-              }}
+              onClick={resetProcessor}
               className="w-full"
             >
               Process Another Image

@@ -302,22 +302,43 @@ class PixelExtractorTester:
     
     def test_download_before_completion(self):
         """Test download before processing is complete."""
-        # Upload an image but don't wait for completion
-        process_id = self.test_image_upload(processing_size="large")  # Large size takes longer
-        
-        if process_id:
-            try:
-                # Try to download immediately
-                response = requests.get(f"{BACKEND_URL}/download/{process_id}")
+        try:
+            # Create a large image to ensure processing takes time
+            image_data = self.create_test_image(width=1000, height=1000)
+            files = {'image': ('large_test.png', image_data, 'image/png')}
+            data = {
+                'output_format': 'csv',
+                'color_format': 'rgb', 
+                'processing_size': 'original'  # Use original size to ensure it takes time
+            }
+            
+            # Upload the large image
+            response = requests.post(f"{BACKEND_URL}/upload-image", files=files, data=data)
+            
+            if response.status_code == 200:
+                result = response.json()
+                process_id = result['process_id']
                 
-                if response.status_code == 400:
-                    self.log_result("Download Before Completion", True,
-                                  "Correctly rejected download before completion")
+                # Try to download immediately
+                download_response = requests.get(f"{BACKEND_URL}/download/{process_id}")
+                
+                if download_response.status_code == 400:
+                    response_data = download_response.json()
+                    if "not completed" in response_data.get('detail', '').lower():
+                        self.log_result("Download Before Completion", True,
+                                      "Correctly rejected download before completion")
+                    else:
+                        self.log_result("Download Before Completion", False,
+                                      f"Wrong error message: {response_data}")
                 else:
                     self.log_result("Download Before Completion", False,
-                                  f"Should reject early download: HTTP {response.status_code}")
-            except Exception as e:
-                self.log_result("Download Before Completion", False, f"Exception: {str(e)}")
+                                  f"Should reject early download: HTTP {download_response.status_code}")
+            else:
+                self.log_result("Download Before Completion", False,
+                              f"Failed to upload large image: HTTP {response.status_code}")
+                
+        except Exception as e:
+            self.log_result("Download Before Completion", False, f"Exception: {str(e)}")
     
     def test_invalid_download(self):
         """Test download with invalid process ID."""
